@@ -60,7 +60,7 @@ class RootNode(zipFile: FileSystem) : AbstractTreeNode() {
 
 class ZipFileModel(fileSystem: FileSystem) : DefaultTreeModel(RootNode(fileSystem))
 
-class ZipFileTree(fileSystem: FileSystem) : JTree(ZipFileModel(fileSystem)) {
+class ZipFileTree(fileSystem: FileSystem?) : JTree(fileSystem?.let(::ZipFileModel)) {
     init {
         isRootVisible = false
         setShowsRootHandles(true)
@@ -87,6 +87,8 @@ class ZipFileTree(fileSystem: FileSystem) : JTree(ZipFileModel(fileSystem)) {
                 isRepeats = true
             }
 
+            override fun getElementCount(): Int = if (model == null) 0 else super.getElementCount()
+
             override fun convertElementToString(element: Any?): String = when (val node = (element as? TreePath)?.lastPathComponent) {
                 is PathNode -> node.userObject.name
                 else -> ""
@@ -96,7 +98,7 @@ class ZipFileTree(fileSystem: FileSystem) : JTree(ZipFileModel(fileSystem)) {
 
     override fun getModel(): ZipFileModel? = super.getModel() as ZipFileModel?
     override fun setModel(newModel: TreeModel?) {
-        newModel as ZipFileModel
+        newModel as ZipFileModel?
         super.setModel(newModel)
     }
 }

@@ -15,6 +15,7 @@ import io.github.inductiveautomation.kindling.utils.PathNode
 import io.github.inductiveautomation.kindling.utils.TabStrip
 import io.github.inductiveautomation.kindling.utils.ZipFileTree
 import io.github.inductiveautomation.kindling.utils.attachPopupMenu
+import io.github.inductiveautomation.kindling.utils.chooseSaveFile
 import io.github.inductiveautomation.kindling.utils.getLogger
 import io.github.inductiveautomation.kindling.utils.transferTo
 import io.github.inductiveautomation.kindling.zip.ZipViewer.createView
@@ -30,16 +31,18 @@ import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.io.File
+import java.io.IOException
 import java.nio.file.FileSystem
 import java.nio.file.FileSystems
 import java.nio.file.Path
 import java.nio.file.spi.FileSystemProvider
 import javax.swing.Icon
-import javax.swing.JFileChooser
+import javax.swing.JOptionPane
 import javax.swing.tree.TreeSelectionModel.CONTIGUOUS_TREE_SELECTION
 import kotlin.io.path.div
 import kotlin.io.path.exists
 import kotlin.io.path.extension
+import kotlin.io.path.inputStream
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
 
@@ -53,83 +56,11 @@ class ZipView(path: Path) : ToolPanel("ins 6, flowy") {
 
     private val tabStrip = TabStrip()
 
-    private val FlatTabbedPane.tabs: Sequence<PathView>
-        get() = sequence {
-            repeat(tabCount) { i ->
-                yield(getComponentAt(i) as PathView)
-            }
-        }
-
     init {
         name = path.name
         toolTipText = path.toString()
 
-        fileTree.addMouseListener(
-            object : MouseAdapter() {
-                override fun mousePressed(e: MouseEvent) {
-                    if (e.clickCount == 2) {
-                        val pathNode = fileTree.selectionPath?.lastPathComponent as? PathNode ?: return
-                        val actualPath = pathNode.userObject
-                        maybeAddNewTab(actualPath)
-                    }
-                }
-            },
-        )
-
-        fileTree.addKeyListener(
-            object : KeyAdapter() {
-                override fun keyPressed(e: KeyEvent) {
-                    if (e.keyCode == KeyEvent.VK_ENTER || e.keyCode == KeyEvent.VK_SPACE) {
-                        val pathNode = fileTree.selectionPath?.lastPathComponent as? PathNode ?: return
-                        val actualPath = pathNode.userObject
-                        maybeAddNewTab(actualPath)
-                    }
-                }
-            },
-        )
-
-        fileTree.attachPopupMenu {
-            selectionPaths?.let { selectedPaths ->
-                FlatPopupMenu().apply {
-                    val openIndividually =
-                        Action("Open File") {
-                            for (treePath in selectedPaths) {
-                                val actualPath = (treePath.lastPathComponent as PathNode).userObject
-                                maybeAddNewTab(actualPath)
-                            }
-                        }
-                    if (selectedPaths.size > 1) {
-                        add(
-                            Action("Open in new aggregate view") {
-                                val actualPaths =
-                                    Array(selectedPaths.size) {
-                                        (selectedPaths[it].lastPathComponent as PathNode).userObject
-                                    }
-                                maybeAddNewTab(*actualPaths)
-                            },
-                        )
-                        openIndividually.name = "Open ${selectedPaths.size} files individually"
-                    }
-                    add(openIndividually)
-
-                    val selectedNode = selectedPaths.first().lastPathComponent as PathNode
-
-                    if (selectedPaths.size == 1 && selectedNode.isLeaf) {
-                        add(
-                            Action("Save As") {
-                                exportFileChooser.apply {
-                                    resetChoosableFileFilters()
-                                    selectedFile = File(selectedNode.userObject.name)
-                                    if (showSaveDialog(this@attachPopupMenu) == JFileChooser.APPROVE_OPTION) {
-                                        provider.newInputStream(selectedNode.userObject) transferTo selectedFile.outputStream()
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        }
+        fileTree.installOpenActions(tabStrip)
 
         add(
             HorizontalSplitPane(
@@ -141,28 +72,128 @@ class ZipView(path: Path) : ToolPanel("ins 6, flowy") {
         )
 
         if (path.extension.lowercase() == "gwbk") {
-            maybeAddNewTab(path)
+            tabStrip.maybeAddNewTab(provider, path)
 
             val configPath = zipFile.rootDirectories.first() / "config"
             if (configPath.exists()) {
-                maybeAddNewTab(configPath, select = false)
+                tabStrip.maybeAddNewTab(provider, configPath, select = false)
             }
         }
     }
 
     override val icon: Icon = ZipViewer.icon
 
-    private fun maybeAddNewTab(vararg paths: Path, select: Boolean = true) {
-        val pathList = paths.toList()
-        val existingTab = tabStrip.tabs.find { tab -> tab.paths == pathList }
-        if (existingTab == null) {
-            val pathView = createView(provider, *paths)
-            if (pathView != null) {
-                pathView.putClientProperty(TABBED_PANE_TAB_CLOSABLE, pathView.closable)
-                tabStrip.addTab(component = pathView, select = select)
+    companion object {
+        private val FlatTabbedPane.tabs: Sequence<PathView>
+            get() = sequence {
+                repeat(tabCount) { i ->
+                    yield(getComponentAt(i) as PathView)
+                }
             }
-        } else {
-            tabStrip.selectedComponent = existingTab
+
+        /**
+         * Opens [paths] in a new tab, or selects the existing tab if they're already open.
+         */
+        private fun TabStrip.maybeAddNewTab(
+            provider: FileSystemProvider,
+            vararg paths: Path,
+            select: Boolean = true,
+        ) {
+            val pathList = paths.toList()
+            val existingTab = tabs.find { tab -> tab.paths == pathList }
+            if (existingTab == null) {
+                val pathView = createView(provider, *paths)
+                if (pathView != null) {
+                    pathView.putClientProperty(TABBED_PANE_TAB_CLOSABLE, pathView.closable)
+                    addTab(component = pathView, select = select)
+                }
+            } else {
+                selectedComponent = existingTab
+            }
+        }
+
+        /**
+         * Lets the user open files from this tree into [tabStrip] by mouse, keyboard, or popup menu.
+         */
+        fun ZipFileTree.installOpenActions(tabStrip: TabStrip) {
+            fun open(vararg paths: Path) {
+                tabStrip.maybeAddNewTab(paths.first().fileSystem.provider(), *paths)
+            }
+
+            addMouseListener(
+                object : MouseAdapter() {
+                    override fun mousePressed(e: MouseEvent) {
+                        if (e.clickCount == 2) {
+                            val pathNode = selectionPath?.lastPathComponent as? PathNode ?: return
+                            val actualPath = pathNode.userObject
+                            open(actualPath)
+                        }
+                    }
+                },
+            )
+
+            addKeyListener(
+                object : KeyAdapter() {
+                    override fun keyPressed(e: KeyEvent) {
+                        if (e.keyCode == KeyEvent.VK_ENTER || e.keyCode == KeyEvent.VK_SPACE) {
+                            val pathNode = selectionPath?.lastPathComponent as? PathNode ?: return
+                            val actualPath = pathNode.userObject
+                            open(actualPath)
+                        }
+                    }
+                },
+            )
+
+            attachPopupMenu {
+                selectionPaths?.let { selectedPaths ->
+                    FlatPopupMenu().apply {
+                        val openIndividually =
+                            Action("Open File") {
+                                for (treePath in selectedPaths) {
+                                    val actualPath = (treePath.lastPathComponent as PathNode).userObject
+                                    open(actualPath)
+                                }
+                            }
+                        if (selectedPaths.size > 1) {
+                            add(
+                                Action("Open in new aggregate view") {
+                                    val actualPaths =
+                                        Array(selectedPaths.size) {
+                                            (selectedPaths[it].lastPathComponent as PathNode).userObject
+                                        }
+                                    open(*actualPaths)
+                                },
+                            )
+                            openIndividually.name = "Open ${selectedPaths.size} files individually"
+                        }
+                        add(openIndividually)
+
+                        val selectedNode = selectedPaths.first().lastPathComponent as PathNode
+
+                        if (selectedPaths.size == 1 && selectedNode.isLeaf) {
+                            add(
+                                Action("Save As") {
+                                    exportFileChooser.apply {
+                                        resetChoosableFileFilters()
+                                        selectedFile = File(selectedNode.userObject.name)
+                                        val saveFile = chooseSaveFile(this@installOpenActions) ?: return@Action
+                                        try {
+                                            selectedNode.userObject.inputStream() transferTo saveFile.outputStream()
+                                        } catch (e: IOException) {
+                                            JOptionPane.showMessageDialog(
+                                                this@installOpenActions,
+                                                "Could not save ${saveFile.name}: ${e.message}",
+                                                "Save As",
+                                                JOptionPane.ERROR_MESSAGE,
+                                            )
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
