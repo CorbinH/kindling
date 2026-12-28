@@ -37,6 +37,7 @@ import javax.swing.JComponent
 import javax.swing.JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT
 import javax.swing.JFileChooser
 import javax.swing.JFrame
+import javax.swing.JOptionPane
 import javax.swing.JPopupMenu
 import javax.swing.JScrollPane
 import javax.swing.JTextField
@@ -68,6 +69,34 @@ var Toolkit.clipboardString: String?
     set(value) {
         systemClipboard.setContents(StringSelection(value), null)
     }
+
+/**
+ * Shows a save dialog, asking for confirmation before returning a file that already exists.
+ *
+ * @param extension If given, added to the chosen file name when it's missing.
+ * @return The file to write to, or null if the user cancelled.
+ */
+fun JFileChooser.chooseSaveFile(parent: Component?, extension: String? = null): File? {
+    while (showSaveDialog(parent) == JFileChooser.APPROVE_OPTION) {
+        val chosen = selectedFile
+        val file = if (extension == null || chosen.extension.equals(extension, ignoreCase = true)) {
+            chosen
+        } else {
+            File("${chosen.path}.$extension")
+        }
+        if (!file.exists()) return file
+
+        val answer = JOptionPane.showConfirmDialog(
+            parent,
+            "${file.name} already exists. Do you want to replace it?",
+            "Replace File",
+            JOptionPane.YES_NO_OPTION,
+            JOptionPane.WARNING_MESSAGE,
+        )
+        if (answer == JOptionPane.YES_OPTION) return file
+    }
+    return null
+}
 
 val Document.text: String
     get() = getText(0, length)
