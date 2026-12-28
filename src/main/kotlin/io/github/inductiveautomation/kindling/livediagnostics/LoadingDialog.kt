@@ -1,5 +1,7 @@
 package io.github.inductiveautomation.kindling.livediagnostics
 
+import io.github.inductiveautomation.kindling.utils.escapeHtml
+import io.github.inductiveautomation.kindling.utils.tag
 import net.miginfocom.swing.MigLayout
 import java.awt.Dimension
 import java.awt.Window
@@ -57,7 +59,12 @@ class LoadingDialog(owner: Window?) : JDialog(owner, "Downloading Diagnostic Bun
         }
         detailsLabel.text = when (current) {
             is Status.Checking -> "Attempt: ${current.attempt} of ${current.total}"
-            is Status.Failed -> current.reason
+            is Status.Failed -> buildString {
+                // Labels only wrap when given HTML with a fixed width
+                tag("html") {
+                    tag("div", "style" to "width: 260px; text-align: center", content = current.reason.escapeHtml())
+                }
+            }
             else -> ""
         }
         progressBar.isVisible = current !is Status.Complete && current !is Status.Failed

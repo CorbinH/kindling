@@ -263,8 +263,10 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
      * Asks the gateway to generate a bundle, and returns once it's ready to download.
      */
     private suspend fun awaitBundle(api: GatewayApi, dialog: LoadingDialog) {
-        if (api.generateBundle().state == BundleState.Unknown) {
-            throw IllegalStateException("The gateway did not start generating a bundle.")
+        when (api.generateBundle().state) {
+            BundleState.Generating, BundleState.Valid -> Unit
+            BundleState.Invalid, BundleState.Unknown ->
+                throw IllegalStateException("The gateway did not start generating a bundle.")
         }
 
         var consecutiveErrors = 0
@@ -272,8 +274,12 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
             dialog.status = LoadingDialog.Status.Checking(attempt, MAX_STATUS_CHECKS)
             delay(STATUS_CHECK_INTERVAL)
             try {
-                if (api.bundleStatus().state == BundleState.Valid) return
-                consecutiveErrors = 0
+                when (api.bundleStatus().state) {
+                    BundleState.Valid -> return
+                    BundleState.Invalid ->
+                        throw IllegalStateException("The gateway could not generate a bundle. Check the gateway's logs.")
+                    BundleState.Generating, BundleState.Unknown -> consecutiveErrors = 0
+                }
             } catch (e: GatewayApiException) {
                 // Tolerate brief interruptions, since the gateway is busy generating the bundle
                 if (!e.retryable || ++consecutiveErrors == MAX_STATUS_ERRORS) throw e
@@ -283,7 +289,6 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
     }
 
     private suspend fun loadBundle(file: Path) {
-        file.toFile().deleteOnExit()
         val (zipProvider, model) = withContext(Dispatchers.IO) {
             val zipFile = FileSystems.newFileSystem(file)
             zipFile.provider() to ZipFileModel(zipFile)
@@ -296,7 +301,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
 
     private fun saveBundle() {
         val source = bundleFile ?: return
-        val target = chooseFile("diagnostic_bundle.zip", FileFilter("ZIP Archive", "zip"), "zip") ?: return
+        val target = chooseFile(source.name, FileFilter("ZIP Archive", "zip"), "zip") ?: return
         EDT_SCOPE.launch {
             showingWriteErrors(target) {
                 withContext(Dispatchers.IO) {
@@ -335,7 +340,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
     private fun showPerformanceData(data: CurrentPerformanceData) {
         cpuLabel.text = "%.2f%%".format(data.cpu)
         heapLabel.text = "%.2f MB".format(data.heapMemory / BYTES_PER_MB)
-        nonHeapLabel.text = "%.2f MB".format((data.nonHeapMemory ?: 0.0) / BYTES_PER_MB)
+        nonHeapLabel.text = data.nonHeapMemory?.let { "%.2f MB".format(it / BYTES_PER_MB) } ?: "Not reported"
     }
 
     private fun showThreadData(data: CurrentThreadData) {

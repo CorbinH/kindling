@@ -17,8 +17,11 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.request
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.IllegalHeaderValueException
@@ -38,8 +41,9 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.nio.channels.UnresolvedAddressException
 import java.nio.file.Path
-import kotlin.io.path.createTempFile
-import kotlin.io.path.deleteIfExists
+import java.security.GeneralSecurityException
+import kotlin.io.path.createTempDirectory
+import kotlin.io.path.div
 import kotlin.io.path.outputStream
 
 /**
@@ -70,10 +74,12 @@ class GatewayApi(url: String, private val token: String) {
     suspend fun threadData(): CurrentThreadData = call(THREAD_EXECUTION_DATA)
 
     /**
-     * Streams the generated bundle to a new temporary file.
+     * Streams the gateway's current bundle to a new temporary file, keeping the name given to it by the gateway.
      */
     suspend fun downloadBundle(): Path = translateErrors {
-        val tempFile = createTempFile("kindling-diagnostic-bundle", ".zip")
+        val tempDirectory = createTempDirectory("kindling-diagnostic-bundle").apply {
+            toFile().deleteOnExit()
+        }
         try {
             client.prepareRequest(baseUrl + DOWNLOAD_BUNDLE) {
                 authorize()
@@ -82,7 +88,10 @@ class GatewayApi(url: String, private val token: String) {
                     requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
                 }
             }.execute { response ->
-                val received = tempFile.outputStream().use { output ->
+                val bundle = tempDirectory / response.fileName()
+                // Files are deleted in reverse order, so this happens before deleting the directory
+                bundle.toFile().deleteOnExit()
+                val received = bundle.outputStream().use { output ->
                     response.bodyAsChannel().copyTo(output)
                 }
                 // A dropped connection just looks like the end of the response
@@ -90,12 +99,21 @@ class GatewayApi(url: String, private val token: String) {
                 if (expected != null && received != expected) {
                     throw IOException("received $received of $expected bytes")
                 }
+                bundle
             }
-            tempFile
         } catch (e: Throwable) {
-            tempFile.deleteIfExists()
+            tempDirectory.toFile().deleteRecursively()
             throw e
         }
+    }
+
+    private fun HttpResponse.fileName(): String {
+        val suggested = headers[HttpHeaders.ContentDisposition]
+            ?.let(ContentDisposition::parse)
+            ?.parameter(ContentDisposition.Parameters.FileName)
+        // The name includes the gateway's own name, which can contain characters that aren't allowed in file names
+        return suggested?.replace(ILLEGAL_FILENAME_CHARACTERS, "_")?.takeIf { it.endsWith(".zip") }
+            ?: "diagnostic_bundle.zip"
     }
 
     private suspend inline fun <reified T> call(
@@ -119,6 +137,8 @@ class GatewayApi(url: String, private val token: String) {
         private const val DOWNLOAD_BUNDLE = "/data/api/v1/diagnostics/bundle/download"
         private const val THREAD_EXECUTION_DATA = "/data/api/v1/systemPerformance/threads"
         private const val LIVE_PERF_DATA = "/data/api/v1/systemPerformance/currentGauges"
+
+        private val ILLEGAL_FILENAME_CHARACTERS = """[\\/:*?"<>|]""".toRegex()
 
         private val client by lazy {
             HttpClient(CIO) {
@@ -147,8 +167,16 @@ class GatewayApi(url: String, private val token: String) {
         } catch (e: ResponseException) {
             val status = e.response.status
             throw when (status) {
-                HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden -> GatewayApiException(
-                    "The gateway rejected the request ($status). Check the API key and its permissions.",
+                // Keys require a secure connection by default, and fail in the same way as a wrong key without one
+                HttpStatusCode.Unauthorized -> GatewayApiException(
+                    "The gateway did not accept the API key. Check that the key is correct, and use an " +
+                        "https:// URL if the key requires a secure connection.",
+                    e,
+                    retryable = false,
+                )
+                HttpStatusCode.Forbidden -> GatewayApiException(
+                    "The API key does not have permission to do this. Live values need read access to the " +
+                        "gateway, and bundles need write access.",
                     e,
                     retryable = false,
                 )
@@ -168,6 +196,8 @@ class GatewayApi(url: String, private val token: String) {
             throw GatewayApiException(TOO_SLOW, e)
         } catch (e: ConnectException) {
             throw GatewayApiException("Could not connect to the gateway. Check the URL and that it is running.", e)
+        } catch (e: GeneralSecurityException) {
+            throw GatewayApiException("The gateway's security certificate is not trusted by this computer.", e, retryable = false)
         } catch (e: IOException) {
             throw GatewayApiException("Lost contact with the gateway: ${e.message ?: e::class.simpleName}", e)
         } catch (e: URLParserException) {

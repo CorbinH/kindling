@@ -10,6 +10,8 @@ data class BundleStatus(
 
 @Serializable
 enum class BundleState {
+    /** There is no bundle to download, because none has been generated or the last one has expired. */
+    Invalid,
     Generating,
     Valid,
 
