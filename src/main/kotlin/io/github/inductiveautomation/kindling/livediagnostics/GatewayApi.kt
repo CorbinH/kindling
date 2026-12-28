@@ -4,37 +4,33 @@ import io.github.inductiveautomation.kindling.livediagnostics.model.BundleStatus
 import io.github.inductiveautomation.kindling.livediagnostics.model.CurrentPerformanceData
 import io.github.inductiveautomation.kindling.livediagnostics.model.CurrentThreadData
 import io.ktor.client.HttpClient
-import io.ktor.client.call.NoTransformationFoundException
 import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.RedirectResponseException
 import io.ktor.client.plugins.ResponseException
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.timeout
-import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.request
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentDisposition
-import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.IllegalHeaderValueException
 import io.ktor.http.URLParserException
 import io.ktor.http.contentLength
-import io.ktor.http.contentType
-import io.ktor.serialization.ContentConvertException
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.jvm.javaio.copyTo
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.net.ConnectException
@@ -53,7 +49,7 @@ import kotlin.io.path.outputStream
  */
 class GatewayApiException(
     override val message: String,
-    cause: Throwable,
+    cause: Throwable? = null,
     val retryable: Boolean = true,
 ) : Exception(message, cause)
 
@@ -82,7 +78,7 @@ class GatewayApi(url: String, private val token: String) {
         }
         try {
             client.prepareRequest(baseUrl + DOWNLOAD_BUNDLE) {
-                authorize()
+                header(TOKEN_HEADER, token)
                 timeout {
                     // Bundles can be large, so only give up if the gateway stops sending data
                     requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
@@ -122,16 +118,13 @@ class GatewayApi(url: String, private val token: String) {
     ): T = translateErrors {
         client.request(baseUrl + path) {
             method = httpMethod
-            authorize()
+            header(TOKEN_HEADER, token)
         }.body<T>()
     }
 
-    private fun HttpRequestBuilder.authorize() {
-        contentType(ContentType.Application.Json)
-        header("X-Ignition-API-Token", token)
-    }
-
     companion object {
+        private const val TOKEN_HEADER = "X-Ignition-API-Token"
+
         private const val GENERATE_BUNDLE = "/data/api/v1/diagnostics/bundle/generate"
         private const val BUNDLE_STATUS = "/data/api/v1/diagnostics/bundle/status"
         private const val DOWNLOAD_BUNDLE = "/data/api/v1/diagnostics/bundle/download"
@@ -143,6 +136,8 @@ class GatewayApi(url: String, private val token: String) {
         private val client by lazy {
             HttpClient(CIO) {
                 expectSuccess = true
+                // Following a redirect could send the API key to a different server
+                followRedirects = false
                 install(HttpTimeout) {
                     connectTimeoutMillis = 10_000
                     requestTimeoutMillis = 15_000
@@ -151,7 +146,6 @@ class GatewayApi(url: String, private val token: String) {
                 install(ContentNegotiation) {
                     json(
                         Json {
-                            isLenient = true
                             ignoreUnknownKeys = true
                             coerceInputValues = true
                         },
@@ -160,54 +154,71 @@ class GatewayApi(url: String, private val token: String) {
             }
         }
 
-        private suspend fun <T> translateErrors(block: suspend () -> T): T = try {
-            withContext(Dispatchers.IO) { block() }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ResponseException) {
-            val status = e.response.status
-            throw when (status) {
-                // Keys require a secure connection by default, and fail in the same way as a wrong key without one
-                HttpStatusCode.Unauthorized -> GatewayApiException(
-                    "The gateway did not accept the API key. Check that the key is correct, and use an " +
-                        "https:// URL if the key requires a secure connection.",
-                    e,
-                    retryable = false,
-                )
-                HttpStatusCode.Forbidden -> GatewayApiException(
-                    "The API key does not have permission to do this. Live values need read access to the " +
-                        "gateway, and bundles need write access.",
-                    e,
-                    retryable = false,
-                )
-                else -> GatewayApiException("The gateway returned an error: $status", e)
-            }
-        } catch (e: ContentConvertException) {
-            throw GatewayApiException(UNEXPECTED_RESPONSE, e)
-        } catch (e: SerializationException) {
-            throw GatewayApiException(UNEXPECTED_RESPONSE, e)
-        } catch (e: NoTransformationFoundException) {
-            throw GatewayApiException(UNEXPECTED_RESPONSE, e)
-        } catch (e: UnresolvedAddressException) {
-            throw GatewayApiException("Could not find the gateway. Check the URL.", e)
-        } catch (e: HttpRequestTimeoutException) {
-            throw GatewayApiException(TOO_SLOW, e)
-        } catch (e: SocketTimeoutException) {
-            throw GatewayApiException(TOO_SLOW, e)
-        } catch (e: ConnectException) {
-            throw GatewayApiException("Could not connect to the gateway. Check the URL and that it is running.", e)
-        } catch (e: GeneralSecurityException) {
-            throw GatewayApiException("The gateway's security certificate is not trusted by this computer.", e, retryable = false)
-        } catch (e: IOException) {
-            throw GatewayApiException("Lost contact with the gateway: ${e.message ?: e::class.simpleName}", e)
-        } catch (e: URLParserException) {
-            throw GatewayApiException("The URL is not valid.", e, retryable = false)
-        } catch (e: IllegalHeaderValueException) {
-            throw GatewayApiException("The API key contains invalid characters.", e, retryable = false)
-        }
-
         private const val TOO_SLOW = "The gateway took too long to respond."
         private const val UNEXPECTED_RESPONSE =
-            "The gateway sent an unexpected response. Check that the URL points to an Ignition 8.3+ gateway."
+            "The gateway sent an unexpected response. Check that the URL has the right port, that it correctly " +
+                "starts with http:// or https://, and that the gateway is version 8.3 or later."
+
+        private suspend fun <T> translateErrors(block: suspend () -> T): T = try {
+            withContext(Dispatchers.IO) { block() }
+        } catch (e: Exception) {
+            // Not a failure if the caller was cancelled
+            currentCoroutineContext().ensureActive()
+            throw e.toGatewayApiException()
+        }
+
+        private fun Exception.toGatewayApiException(): GatewayApiException = when (this) {
+            is ResponseException -> toGatewayApiException()
+
+            is URLParserException -> GatewayApiException("The URL is not valid.", this, retryable = false)
+
+            is IllegalHeaderValueException ->
+                GatewayApiException("The API key contains invalid characters.", this, retryable = false)
+
+            is UnresolvedAddressException ->
+                GatewayApiException("Could not find the gateway. Check the URL.", this)
+
+            is HttpRequestTimeoutException, is SocketTimeoutException -> GatewayApiException(TOO_SLOW, this)
+
+            is ConnectException ->
+                GatewayApiException("Could not connect to the gateway. Check the URL and that it is running.", this)
+
+            is GeneralSecurityException -> GatewayApiException(
+                "The gateway's security certificate is not trusted by this computer.",
+                this,
+                retryable = false,
+            )
+
+            is IOException -> {
+                val timedOut = generateSequence(cause) { it.cause }.any { it is SocketTimeoutException }
+                val details = message?.let { ": $it" } ?: "."
+                GatewayApiException(if (timedOut) TOO_SLOW else "The request to the gateway failed$details", this)
+            }
+
+            // The HTTP client throws many types of exception if the response isn't valid HTTP, TLS or JSON
+            else -> GatewayApiException(UNEXPECTED_RESPONSE, this, retryable = false)
+        }
+
+        private fun ResponseException.toGatewayApiException(): GatewayApiException {
+            val status = response.status
+            val message = when {
+                // Keys require a secure connection by default, and fail in the same way as a wrong key without one
+                status == HttpStatusCode.Unauthorized ->
+                    "The gateway did not accept the API key. Check that the key is correct, and use the gateway's " +
+                        "https:// URL if the key requires a secure connection."
+
+                status == HttpStatusCode.Forbidden ->
+                    "The API key does not have permission to do this. Live values need read access to the gateway, " +
+                        "and bundles need write access."
+
+                status == HttpStatusCode.NotFound -> UNEXPECTED_RESPONSE
+
+                this is RedirectResponseException ->
+                    "The gateway redirected the request. If it requires a secure connection, use its https:// URL."
+
+                else -> return GatewayApiException("The gateway returned an error: $status", this)
+            }
+            return GatewayApiException(message, this, retryable = false)
+        }
     }
 }

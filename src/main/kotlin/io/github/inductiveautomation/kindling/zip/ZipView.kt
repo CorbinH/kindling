@@ -15,6 +15,7 @@ import io.github.inductiveautomation.kindling.utils.PathNode
 import io.github.inductiveautomation.kindling.utils.TabStrip
 import io.github.inductiveautomation.kindling.utils.ZipFileTree
 import io.github.inductiveautomation.kindling.utils.attachPopupMenu
+import io.github.inductiveautomation.kindling.utils.chooseSaveFile
 import io.github.inductiveautomation.kindling.utils.getLogger
 import io.github.inductiveautomation.kindling.utils.transferTo
 import io.github.inductiveautomation.kindling.zip.ZipViewer.createView
@@ -25,7 +26,6 @@ import io.github.inductiveautomation.kindling.zip.views.PathView
 import io.github.inductiveautomation.kindling.zip.views.ProjectView
 import io.github.inductiveautomation.kindling.zip.views.ToolView
 import io.github.inductiveautomation.kindling.zip.views.gwbk.GwbkStatsView
-import java.awt.Component
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
@@ -37,12 +37,12 @@ import java.nio.file.FileSystems
 import java.nio.file.Path
 import java.nio.file.spi.FileSystemProvider
 import javax.swing.Icon
-import javax.swing.JFileChooser
 import javax.swing.JOptionPane
 import javax.swing.tree.TreeSelectionModel.CONTIGUOUS_TREE_SELECTION
 import kotlin.io.path.div
 import kotlin.io.path.exists
 import kotlin.io.path.extension
+import kotlin.io.path.inputStream
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
 
@@ -60,7 +60,7 @@ class ZipView(path: Path) : ToolPanel("ins 6, flowy") {
         name = path.name
         toolTipText = path.toString()
 
-        fileTree.installOpenActions(tabStrip) { provider }
+        fileTree.installOpenActions(tabStrip)
 
         add(
             HorizontalSplitPane(
@@ -118,19 +118,10 @@ class ZipView(path: Path) : ToolPanel("ins 6, flowy") {
 
         /**
          * Lets the user open files from this tree into [tabStrip] by mouse, keyboard, or popup menu.
-         *
-         * @param chooseSaveFile Prompts for a file to save to, returning null if the user cancels.
-         * @param provider Supplies the provider of the currently displayed zip file, or null if there isn't one.
          */
-        fun ZipFileTree.installOpenActions(
-            tabStrip: TabStrip,
-            chooseSaveFile: JFileChooser.(parent: Component) -> File? = { parent ->
-                if (showSaveDialog(parent) == JFileChooser.APPROVE_OPTION) selectedFile else null
-            },
-            provider: () -> FileSystemProvider?,
-        ) {
+        fun ZipFileTree.installOpenActions(tabStrip: TabStrip) {
             fun open(vararg paths: Path) {
-                tabStrip.maybeAddNewTab(provider() ?: return, *paths)
+                tabStrip.maybeAddNewTab(paths.first().fileSystem.provider(), *paths)
             }
 
             addMouseListener(
@@ -189,10 +180,9 @@ class ZipView(path: Path) : ToolPanel("ins 6, flowy") {
                                     exportFileChooser.apply {
                                         resetChoosableFileFilters()
                                         selectedFile = File(selectedNode.userObject.name)
-                                        val currentProvider = provider() ?: return@Action
                                         val saveFile = chooseSaveFile(this@installOpenActions) ?: return@Action
                                         try {
-                                            currentProvider.newInputStream(selectedNode.userObject) transferTo saveFile.outputStream()
+                                            selectedNode.userObject.inputStream() transferTo saveFile.outputStream()
                                         } catch (e: IOException) {
                                             JOptionPane.showMessageDialog(
                                                 this@installOpenActions,

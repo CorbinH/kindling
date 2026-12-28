@@ -34,7 +34,6 @@ import java.io.IOException
 import java.nio.file.FileSystems
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.nio.file.spi.FileSystemProvider
 import javax.swing.BorderFactory
 import javax.swing.Icon
 import javax.swing.JButton
@@ -54,7 +53,6 @@ import kotlin.io.path.readText
 class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
     override val icon: Icon = LiveDiagnosticTool.icon
 
-    private var provider: FileSystemProvider? = null
     private var bundleFile: Path? = null
     private var downloadJob: Job? = null
 
@@ -87,7 +85,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
 
     private val cpuLabel = JLabel("0.00%").apply { font = font.deriveFont(Font.BOLD) }
     private val heapLabel = JLabel("0.00 MB").apply { font = font.deriveFont(Font.BOLD) }
-    private val nonHeapLabel = JLabel("0.00 MB").apply { font = font.deriveFont(Font.BOLD) }
+    private val maxHeapLabel = JLabel("0.00 MB").apply { font = font.deriveFont(Font.BOLD) }
 
     private val runningThreadsLabel = JLabel("0")
     private val waitingThreadsLabel = JLabel("0")
@@ -132,8 +130,8 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
                 add(cpuLabel)
                 add(JLabel("Heap Memory:"))
                 add(heapLabel)
-                add(JLabel("Non-Heap Memory:"))
-                add(nonHeapLabel)
+                add(JLabel("Max Heap Memory:"))
+                add(maxHeapLabel)
 
                 add(JSeparator(), "span, growx, gapy 5 5")
                 add(JLabel("Poll Rate (ms):"))
@@ -188,7 +186,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
         toolTipText = path?.toString() ?: "Live Diagnostic Tool"
         add(mainPanel, "push, grow")
 
-        fileTree.installOpenActions(tabStrip, { parent -> chooseSaveFile(parent) }) { provider }
+        fileTree.installOpenActions(tabStrip)
 
         if (path != null) {
             val config = try {
@@ -221,7 +219,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
     private fun createApi(): GatewayApi? {
         val url = urlField.text.trim()
         if (!URL_REGEX.matches(url)) {
-            JOptionPane.showMessageDialog(this, "Please enter a valid URL")
+            JOptionPane.showMessageDialog(this, "Please enter a valid URL, such as http://localhost:8088")
             return null
         }
         return GatewayApi(url, apiKeyField.text.trim())
@@ -245,11 +243,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
             } catch (e: Exception) {
                 LOGGER.error("Failed to download diagnostic bundle", e)
                 dialog.status = LoadingDialog.Status.Failed(
-                    when (e) {
-                        is GatewayApiException -> e.message
-                        is IOException -> "Could not open the bundle: ${e.message}"
-                        else -> e.message ?: e.toString()
-                    },
+                    if (e is GatewayApiException) e.message else "Could not open the bundle: ${e.message ?: e}",
                 )
                 // The user may have closed the dialog already, but should still hear about the failure
                 dialog.isVisible = true
@@ -266,35 +260,35 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
         when (api.generateBundle().state) {
             BundleState.Generating, BundleState.Valid -> Unit
             BundleState.Invalid, BundleState.Unknown ->
-                throw IllegalStateException("The gateway did not start generating a bundle.")
+                throw GatewayApiException("The gateway did not start generating a bundle.")
         }
 
         var consecutiveErrors = 0
         for (attempt in 1..MAX_STATUS_CHECKS) {
             dialog.status = LoadingDialog.Status.Checking(attempt, MAX_STATUS_CHECKS)
             delay(STATUS_CHECK_INTERVAL)
-            try {
-                when (api.bundleStatus().state) {
-                    BundleState.Valid -> return
-                    BundleState.Invalid ->
-                        throw IllegalStateException("The gateway could not generate a bundle. Check the gateway's logs.")
-                    BundleState.Generating, BundleState.Unknown -> consecutiveErrors = 0
-                }
+            val status = try {
+                api.bundleStatus()
             } catch (e: GatewayApiException) {
                 // Tolerate brief interruptions, since the gateway is busy generating the bundle
                 if (!e.retryable || ++consecutiveErrors == MAX_STATUS_ERRORS) throw e
+                continue
+            }
+            consecutiveErrors = 0
+            when (status.state) {
+                BundleState.Valid -> return
+                BundleState.Invalid ->
+                    throw GatewayApiException("The gateway could not generate a bundle. Check the gateway's logs.")
+                BundleState.Generating, BundleState.Unknown -> Unit
             }
         }
-        throw IllegalStateException("The bundle was not ready after $MAX_STATUS_CHECKS attempts.")
+        throw GatewayApiException("The bundle was not ready after $MAX_STATUS_CHECKS attempts.")
     }
 
     private suspend fun loadBundle(file: Path) {
-        val (zipProvider, model) = withContext(Dispatchers.IO) {
-            val zipFile = FileSystems.newFileSystem(file)
-            zipFile.provider() to ZipFileModel(zipFile)
+        fileTree.model = withContext(Dispatchers.IO) {
+            ZipFileModel(FileSystems.newFileSystem(file))
         }
-        provider = zipProvider
-        fileTree.model = model
         bundleFile = file
         saveBundleButton.isEnabled = true
     }
@@ -314,10 +308,8 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
     private fun saveConfig() {
         val config = JSON.encodeToString(LiveDiagnosticConfigFile(urlField.text, apiKeyField.text))
         val target = chooseFile("live_diagnostics_config.json", LiveDiagnosticTool.filter, "json") ?: return
-        EDT_SCOPE.launch {
-            showingWriteErrors(target) {
-                target.writeText(config)
-            }
+        showingWriteErrors(target) {
+            target.writeText(config)
         }
     }
 
@@ -340,14 +332,14 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
     private fun showPerformanceData(data: CurrentPerformanceData) {
         cpuLabel.text = "%.2f%%".format(data.cpu)
         heapLabel.text = "%.2f MB".format(data.heapMemory / BYTES_PER_MB)
-        nonHeapLabel.text = data.nonHeapMemory?.let { "%.2f MB".format(it / BYTES_PER_MB) } ?: "Not reported"
+        maxHeapLabel.text = data.maxMemory?.let { "%.2f MB".format(it / BYTES_PER_MB) } ?: "Unknown"
     }
 
     private fun showThreadData(data: CurrentThreadData) {
         runningThreadsLabel.text = data.running.toString()
-        waitingThreadsLabel.text = "%.0f".format(data.waiting)
-        timedWaitingThreadsLabel.text = "%.0f".format(data.timedWaiting)
-        blockedThreadsLabel.text = "%.0f".format(data.blocked)
+        waitingThreadsLabel.text = data.waiting.toString()
+        timedWaitingThreadsLabel.text = data.timedWaiting.toString()
+        blockedThreadsLabel.text = data.blocked.toString()
     }
 
     private fun showError(message: String) {
