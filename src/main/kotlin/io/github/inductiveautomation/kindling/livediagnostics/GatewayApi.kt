@@ -1,5 +1,8 @@
 package io.github.inductiveautomation.kindling.livediagnostics
 
+import io.github.inductiveautomation.kindling.livediagnostics.model.BundleStatus
+import io.github.inductiveautomation.kindling.livediagnostics.model.CurrentPerformanceData
+import io.github.inductiveautomation.kindling.livediagnostics.model.CurrentThreadData
 import io.ktor.client.HttpClient
 import io.ktor.client.call.NoTransformationFoundException
 import io.ktor.client.call.body
@@ -70,7 +73,7 @@ class GatewayApi(url: String, private val token: String) {
      * Streams the generated bundle to a new temporary file.
      */
     suspend fun downloadBundle(): Path = translateErrors {
-        val tempFile = createTempFile("downloaded_diagnostic_bundle", ".zip")
+        val tempFile = createTempFile("kindling-diagnostic-bundle", ".zip")
         try {
             client.prepareRequest(baseUrl + DOWNLOAD_BUNDLE) {
                 authorize()

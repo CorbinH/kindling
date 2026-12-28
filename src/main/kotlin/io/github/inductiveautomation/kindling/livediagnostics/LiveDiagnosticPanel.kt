@@ -2,7 +2,13 @@ package io.github.inductiveautomation.kindling.livediagnostics
 
 import com.formdev.flatlaf.extras.FlatSVGIcon
 import io.github.inductiveautomation.kindling.core.EditorTool
+import io.github.inductiveautomation.kindling.core.ToolOpeningException
 import io.github.inductiveautomation.kindling.core.ToolPanel
+import io.github.inductiveautomation.kindling.livediagnostics.model.BundleState
+import io.github.inductiveautomation.kindling.livediagnostics.model.CurrentPerformanceData
+import io.github.inductiveautomation.kindling.livediagnostics.model.CurrentThreadData
+import io.github.inductiveautomation.kindling.livediagnostics.model.LiveDiagnosticConfigFile
+import io.github.inductiveautomation.kindling.utils.EDT_SCOPE
 import io.github.inductiveautomation.kindling.utils.FileFilter
 import io.github.inductiveautomation.kindling.utils.FlatScrollPane
 import io.github.inductiveautomation.kindling.utils.HorizontalSplitPane
@@ -14,15 +20,12 @@ import io.github.inductiveautomation.kindling.utils.chooseSaveFile
 import io.github.inductiveautomation.kindling.utils.getLogger
 import io.github.inductiveautomation.kindling.zip.ZipView.Companion.installOpenActions
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import net.miginfocom.swing.MigLayout
 import java.awt.Font
@@ -49,17 +52,11 @@ import kotlin.io.path.name
 import kotlin.io.path.readText
 
 class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
-    /**
-     * Everything launched here runs on the event dispatch thread; [GatewayApi] moves network calls off it.
-     * The [SupervisorJob] ensures one failure doesn't prevent anything else from being launched.
-     */
-    private val scope = CoroutineScope(Dispatchers.Swing + SupervisorJob())
-
-    override fun getToolTipText(): String = "Live Diagnostic Tool"
     override val icon: Icon = LiveDiagnosticTool.icon
 
     private var provider: FileSystemProvider? = null
     private var bundleFile: Path? = null
+    private var downloadJob: Job? = null
 
     private val tabStrip = TabStrip()
     private val fileTree = ZipFileTree(null)
@@ -122,8 +119,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
 
         add(
             JLabel("Resource Metrics").apply {
-                font = font.deriveFont(Font.BOLD)
-                font = font.deriveFont(16f)
+                font = font.deriveFont(Font.BOLD, 16F)
             },
             "gapy 10 5",
         )
@@ -149,8 +145,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
 
         add(
             JLabel("Thread Metrics").apply {
-                font = font.deriveFont(Font.BOLD)
-                font = font.deriveFont(16f)
+                font = font.deriveFont(Font.BOLD, 16F)
             },
             "gapy 10 5",
         )
@@ -190,12 +185,17 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
 
     init {
         name = path?.name ?: "Live Diagnostics"
+        toolTipText = path?.toString() ?: "Live Diagnostic Tool"
         add(mainPanel, "push, grow")
 
         fileTree.installOpenActions(tabStrip, { parent -> chooseSaveFile(parent) }) { provider }
 
         if (path != null) {
-            val config = Json.decodeFromString<LiveDiagnosticConfigFile>(path.readText())
+            val config = try {
+                JSON.decodeFromString<LiveDiagnosticConfigFile>(path.readText())
+            } catch (e: SerializationException) {
+                throw ToolOpeningException("${path.name} is not a Live Diagnostics config file", e)
+            }
             apiKeyField.text = config.key
             urlField.text = config.url
             // Wait until this panel has been added to a window
@@ -210,7 +210,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
             if (!isDisplayable) {
                 resourcePoller.stop()
                 threadPoller.stop()
-                scope.coroutineContext.cancelChildren()
+                downloadJob?.cancel()
             }
         }
     }
@@ -231,7 +231,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
         val api = createApi() ?: return
         downloadBundleButton.isEnabled = false
 
-        scope.launch {
+        downloadJob = EDT_SCOPE.launch {
             val dialog = LoadingDialog(SwingUtilities.getWindowAncestor(this@LiveDiagnosticPanel))
             dialog.isVisible = true
             try {
@@ -243,7 +243,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
                 dialog.dispose()
                 throw e
             } catch (e: Exception) {
-                logger.error("Failed to download diagnostic bundle", e)
+                LOGGER.error("Failed to download diagnostic bundle", e)
                 dialog.status = LoadingDialog.Status.Failed(
                     when (e) {
                         is GatewayApiException -> e.message
@@ -297,7 +297,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
     private fun saveBundle() {
         val source = bundleFile ?: return
         val target = chooseFile("diagnostic_bundle.zip", FileFilter("ZIP Archive", "zip"), "zip") ?: return
-        scope.launch {
+        EDT_SCOPE.launch {
             showingWriteErrors(target) {
                 withContext(Dispatchers.IO) {
                     source.copyTo(target.toPath(), REPLACE_EXISTING)
@@ -307,9 +307,9 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
     }
 
     private fun saveConfig() {
-        val config = json.encodeToString(LiveDiagnosticConfigFile(urlField.text, apiKeyField.text))
+        val config = JSON.encodeToString(LiveDiagnosticConfigFile(urlField.text, apiKeyField.text))
         val target = chooseFile("live_diagnostics_config.json", LiveDiagnosticTool.filter, "json") ?: return
-        scope.launch {
+        EDT_SCOPE.launch {
             showingWriteErrors(target) {
                 target.writeText(config)
             }
@@ -327,7 +327,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
         try {
             write()
         } catch (e: IOException) {
-            logger.error("Failed to save $target", e)
+            LOGGER.error("Failed to save $target", e)
             showError("Could not save ${target.name}: ${e.message}")
         }
     }
@@ -368,7 +368,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
         private fun start() {
             val api = createApi() ?: return
             button.text = "Stop"
-            job = scope.launch {
+            job = EDT_SCOPE.launch {
                 try {
                     while (true) {
                         poll(api)
@@ -377,7 +377,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    logger.error("Polling failed", e)
+                    LOGGER.error("Polling failed", e)
                     stop()
                     showError(e.message ?: e.toString())
                 }
@@ -392,8 +392,8 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
     }
 
     companion object {
-        private val logger = getLogger<LiveDiagnosticPanel>()
-        private val json = Json { prettyPrint = true }
+        private val LOGGER = getLogger<LiveDiagnosticPanel>()
+        private val JSON = Json { prettyPrint = true }
 
         private val URL_REGEX = Regex("""https?://[\w.-]+(:\d+)?/?""")
 
@@ -404,13 +404,12 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
     }
 }
 
-object LiveDiagnosticTool : EditorTool {
+data object LiveDiagnosticTool : EditorTool {
     override val serialKey: String = "livediagnostics"
     override val title: String = "Live Diagnostics"
-    override val description: String = "Open tool for viewing and retrieving diagnostic data"
+    override val description: String = "Live Diagnostics Config (.json)"
     override val icon: FlatSVGIcon = FlatSVGIcon("icons/bx-tachometer.svg")
     override val extensions: Array<String> = arrayOf("json")
     override fun open(path: Path): ToolPanel = LiveDiagnosticPanel(path)
     override fun open(): ToolPanel = LiveDiagnosticPanel(null)
-    override val filter: FileFilter = FileFilter("json files", "json")
 }
