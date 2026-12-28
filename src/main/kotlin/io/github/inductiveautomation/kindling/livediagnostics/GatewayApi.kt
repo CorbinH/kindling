@@ -22,7 +22,6 @@ import io.ktor.http.ContentDisposition
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.IllegalHeaderValueException
 import io.ktor.http.URLParserException
 import io.ktor.http.contentLength
 import io.ktor.serialization.kotlinx.json.json
@@ -171,9 +170,6 @@ class GatewayApi(url: String, private val token: String) {
             is ResponseException -> toGatewayApiException()
 
             is URLParserException -> GatewayApiException("The URL is not valid.", this, retryable = false)
-
-            is IllegalHeaderValueException ->
-                GatewayApiException("The API key contains invalid characters.", this, retryable = false)
 
             is UnresolvedAddressException ->
                 GatewayApiException("Could not find the gateway. Check the URL.", this)

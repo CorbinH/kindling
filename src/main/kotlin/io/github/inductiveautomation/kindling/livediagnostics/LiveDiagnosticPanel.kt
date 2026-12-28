@@ -113,7 +113,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
             "growx",
         )
 
-        add(JSeparator(), "growx, gapy 10 10")
+        add(JSeparator(), "growx, hmin pref, gapy 10 10")
 
         add(
             JLabel("Resource Metrics").apply {
@@ -133,7 +133,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
                 add(JLabel("Max Heap Memory:"))
                 add(maxHeapLabel)
 
-                add(JSeparator(), "span, growx, gapy 5 5")
+                add(JSeparator(), "span, growx, hmin pref, gapy 5 5")
                 add(JLabel("Poll Rate (ms):"))
                 add(resourceRateSpinner, "w 80!")
                 add(resourcePoller.button, "span, growx, gapy 5 0")
@@ -164,7 +164,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
                 add(JLabel("Timed Wait:"))
                 add(timedWaitingThreadsLabel)
 
-                add(JSeparator(), "span, growx, gapy 5 5")
+                add(JSeparator(), "span, growx, hmin pref, gapy 5 5")
                 add(JLabel("Poll Rate (ms):"), "span 2")
                 add(threadRateSpinner, "span 2, w 80!, wrap")
                 add(threadPoller.button, "span, growx")
@@ -178,7 +178,7 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
         add(FlatScrollPane(fileTree), "grow, push, wrap")
         add(saveBundleButton, "grow")
     }
-    private val leftPanel = VerticalSplitPane(leftUpperPanel, leftLowerPanel, resizeWeight = 0.5)
+    private val leftPanel = VerticalSplitPane(leftUpperPanel, leftLowerPanel, resizeWeight = 0.0)
     private val mainPanel = HorizontalSplitPane(leftPanel, tabStrip, resizeWeight = 0.25)
 
     init {
@@ -258,7 +258,9 @@ class LiveDiagnosticPanel(path: Path?) : ToolPanel("ins 0, fill, hidemode 3") {
      */
     private suspend fun awaitBundle(api: GatewayApi, dialog: LoadingDialog) {
         when (api.generateBundle().state) {
-            BundleState.Generating, BundleState.Valid -> Unit
+            // The gateway reuses a recent bundle instead of generating another
+            BundleState.Valid -> return
+            BundleState.Generating -> Unit
             BundleState.Invalid, BundleState.Unknown ->
                 throw GatewayApiException("The gateway did not start generating a bundle.")
         }
@@ -407,6 +409,7 @@ data object LiveDiagnosticTool : EditorTool {
     override val description: String = "Live Diagnostics Config (.json)"
     override val icon: FlatSVGIcon = FlatSVGIcon("icons/bx-tachometer.svg")
     override val extensions: Array<String> = arrayOf("json")
+    override val filter: FileFilter = FileFilter(description, *extensions)
     override fun open(path: Path): ToolPanel = LiveDiagnosticPanel(path)
     override fun open(): ToolPanel = LiveDiagnosticPanel(null)
 }

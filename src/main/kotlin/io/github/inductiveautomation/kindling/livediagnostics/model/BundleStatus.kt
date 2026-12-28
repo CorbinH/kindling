@@ -3,10 +3,7 @@ package io.github.inductiveautomation.kindling.livediagnostics.model
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class BundleStatus(
-    val state: BundleState = BundleState.Unknown,
-    val fileSize: Long? = null,
-)
+data class BundleStatus(val state: BundleState = BundleState.Unknown)
 
 @Serializable
 enum class BundleState {

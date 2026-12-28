@@ -73,6 +73,7 @@ class ThreadViewTests :
                         "webserver-acceptor",
                     ),
                     row("AsyncSocketIOSession[I/O]-1", "AsyncSocketIOSession"),
+                    row("some-unknown-thread-1", null),
                 ) { name, pool ->
                     parseThreadPool(name) shouldBe pool
                 }

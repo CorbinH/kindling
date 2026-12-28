@@ -72,20 +72,16 @@ class ZipView(path: Path) : ToolPanel("ins 6, flowy") {
         )
 
         if (path.extension.lowercase() == "gwbk") {
-            maybeAddNewTab(path)
+            tabStrip.maybeAddNewTab(provider, path)
 
             val configPath = zipFile.rootDirectories.first() / "config"
             if (configPath.exists()) {
-                maybeAddNewTab(configPath, select = false)
+                tabStrip.maybeAddNewTab(provider, configPath, select = false)
             }
         }
     }
 
     override val icon: Icon = ZipViewer.icon
-
-    private fun maybeAddNewTab(vararg paths: Path, select: Boolean = true) {
-        tabStrip.maybeAddNewTab(provider, *paths, select = select)
-    }
 
     companion object {
         private val FlatTabbedPane.tabs: Sequence<PathView>

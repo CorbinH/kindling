@@ -87,6 +87,8 @@ class ZipFileTree(fileSystem: FileSystem?) : JTree(fileSystem?.let(::ZipFileMode
                 isRepeats = true
             }
 
+            override fun getElementCount(): Int = if (model == null) 0 else super.getElementCount()
+
             override fun convertElementToString(element: Any?): String = when (val node = (element as? TreePath)?.lastPathComponent) {
                 is PathNode -> node.userObject.name
                 else -> ""

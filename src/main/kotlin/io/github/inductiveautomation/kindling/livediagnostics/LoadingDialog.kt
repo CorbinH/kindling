@@ -5,7 +5,6 @@ import io.github.inductiveautomation.kindling.utils.tag
 import net.miginfocom.swing.MigLayout
 import java.awt.Dimension
 import java.awt.Window
-import javax.swing.BorderFactory
 import javax.swing.JDialog
 import javax.swing.JLabel
 import javax.swing.JPanel
@@ -45,6 +44,7 @@ class LoadingDialog(owner: Window?) : JDialog(owner, "Downloading Diagnostic Bun
         }
         minimumSize = Dimension(350, 120)
         updateLabels()
+        pack()
         setLocationRelativeTo(owner)
     }
 
@@ -65,9 +65,10 @@ class LoadingDialog(owner: Window?) : JDialog(owner, "Downloading Diagnostic Bun
                     tag("div", "style" to "width: 260px; text-align: center", content = current.reason.escapeHtml())
                 }
             }
-            else -> ""
+            // Keeps the space for this label, so the dialog doesn't need to change size
+            else -> " "
         }
         progressBar.isVisible = current !is Status.Complete && current !is Status.Failed
-        pack()
+        if (current is Status.Failed) pack()
     }
 }

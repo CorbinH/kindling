@@ -62,11 +62,13 @@ class GatewayApiTests :
                 }
 
                 test("Generating a bundle") {
+                    var method: String? = null
                     respond("diagnostics/bundle/generate") {
-                        requestMethod shouldBe "POST"
+                        method = requestMethod
                         send("""{"state":"Generating"}""")
                     }
                     api.generateBundle() shouldBe BundleStatus(BundleState.Generating)
+                    method shouldBe "POST"
                 }
 
                 test("Bundle status") {
@@ -75,7 +77,7 @@ class GatewayApiTests :
 
                     api.bundleStatus() shouldBe BundleStatus(BundleState.Invalid)
                     response = """{"state":"Valid","fileSize":80258}"""
-                    api.bundleStatus() shouldBe BundleStatus(BundleState.Valid, 80258)
+                    api.bundleStatus() shouldBe BundleStatus(BundleState.Valid)
                 }
             }
 
